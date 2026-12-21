@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4×6 Photo: crop, compress, download</title>
+<style>
+  :root {
+    --ink: #16181d; --muted: #5d6470; --line: #e3e5ea; --bg: #f6f7f9;
+    --card: #fff; --accent: #2b59ff; --accent-ink: #fff; --ok: #137a43; --err: #b42318;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--ink); background: var(--bg); }
+  main { max-width: 880px; margin: 0 auto; padding: 40px 20px 64px; }
+  h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 0 0 28px; }
+  .drop { display: grid; place-items: center; text-align: center; gap: 10px; min-height: 220px;
+    border: 2px dashed #c5cad3; border-radius: 14px; background: var(--card); padding: 28px;
+    cursor: pointer; transition: border-color .15s, background .15s; }
+  .drop:hover, .drop.over { border-color: var(--accent); background: #f3f6ff; }
+  .drop:focus-within { outline: 3px solid #b8c8ff; outline-offset: 2px; }
+  .drop strong { font-size: 17px; }
+  .drop small { color: var(--muted); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .work { display: none; grid-template-columns: 1fr 260px; gap: 20px; align-items: start; }
+  .work.show { display: grid; }
+  .stage { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+  canvas#view { display: block; max-width: 100%; max-height: 70vh; width: auto; height: auto; margin: 0 auto; border-radius: 8px; touch-action: none;
+    cursor: grab; background: #eceef2; }
+  canvas#view:active { cursor: grabbing; }
+  canvas#view:focus-visible { outline: 3px solid #b8c8ff; outline-offset: 2px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 10px 2px 0; }
+  aside { display: grid; gap: 14px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+    margin: 0 0 10px; }
+  img#out { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px;
+    background: #eceef2; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 12px 0 0; font-size: 13px; }
+  dt { color: var(--muted); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  .btn { display: inline-flex; justify-content: center; align-items: center; width: 100%; height: 44px;
+    border-radius: 10px; border: 0; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); }
+  .btn.primary[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); margin-top: 8px; }
+  .status { min-height: 22px; font-size: 14px; margin: 14px 2px 0; color: var(--muted); }
+  .status.ok { color: var(--ok); } .status.err { color: var(--err); }
+  @media (max-width: 720px) { .work.show { grid-template-columns: 1fr; } img#out { max-width: 180px; margin: 0 auto; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>4×6 portrait photo</h1>
+  <p class="lede">Upload any photo. It gets cropped to 4:6, compressed under 2 MB and is ready to download. Everything runs in your browser; the photo is never uploaded anywhere.</p>
+
+  <label class="drop" id="drop">
+    <input class="sr" id="file" type="file" accept="image/*,.heic,.heif">
+    <strong>Choose a photo or drop it here</strong>
+    <small>JPEG, PNG, WebP or HEIC, any size or orientation</small>
+  </label>
+
+  <section class="work" id="work" aria-live="polite">
+    <div class="stage">
+      <canvas id="view" tabindex="0" aria-label="Crop area. Drag, or use the arrow keys, to move the crop."></canvas>
+      <p class="hint">Auto-cropped to the centre. Drag the frame (or use arrow keys) if the subject is off to one side.</p>
+    </div>
+    <aside>
+      <div class="panel">
+        <h2>Result</h2>
+        <img id="out" alt="Cropped 4 by 6 result">
+        <dl>
+          <dt>Size</dt><dd id="o-size">–</dd>
+          <dt>Pixels</dt><dd id="o-px">–</dd>
+          <dt>JPEG quality</dt><dd id="o-q">–</dd>
+          <dt>Original</dt><dd id="i-info">–</dd>
+        </dl>
+      </div>
+      <a class="btn primary" id="dl" aria-disabled="true">Download</a>
+      <button class="btn ghost" id="again" type="button">Use another photo</button>
+    </aside>
+  </section>
+
+  <p class="status" id="status" role="status"></p>
+</main>
+
+<script>
+const RATIO = 4 / 6;                 // width / height, portrait
+const MAX_BYTES = (Number(new URLSearchParams(location.search).get('maxkb')) || 2048) * 1024; // 2 MB (?maxkb= to test)
+const OUT_H = 1800;                  // 4x6 in at 300 dpi = 1200 x 1800
+const HEIC_LIB = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+
+const $ = (id) => document.getElementById(id);
+const fileInput = $('file'), drop = $('drop'), work = $('work'), view = $('view');
+const statusEl = $('status'), dl = $('dl');
+
+let img = null, crop = null, srcName = 'photo', outUrl = null, srcUrl = null, renderToken = 0;
+
+function setStatus(msg, kind = '') { statusEl.textContent = msg; statusEl.className = 'status ' + kind; }
+const fmt = (b) => b > 1048576 ? (b / 1048576).toFixed(2) + ' MB' : Math.round(b / 1024) + ' KB';
+
+// ---------- input ----------
+fileInput.addEventListener('change', () => fileInput.files[0] && load(fileInput.files[0]));
+['dragenter', 'dragover'].forEach((e) => addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('over'); }));
+addEventListener('dragleave', (ev) => { if (!ev.relatedTarget) drop.classList.remove('over'); });
+addEventListener('drop', (ev) => { ev.preventDefault(); drop.classList.remove('over'); ev.dataTransfer.files[0] && load(ev.dataTransfer.files[0]); });
+$('again').addEventListener('click', () => { work.classList.remove('show'); drop.style.display = ''; setStatus(''); fileInput.value = ''; fileInput.click(); });
+
+async function isHeic(file) {
+  if (/hei[cf]/i.test(file.type) || /\.(heic|heif)$/i.test(file.name)) return true;
+  const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const brand = String.fromCharCode(...head.slice(4, 12));
+  return /^ftyp(heic|heix|hevc|hevx|mif1|msf1)/.test(brand);
+}
+
+// Decode with an <img>: browsers apply EXIF orientation, so sideways phone photos come out upright.
+function decode(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const el = new Image();
+    el.onload = () => resolve({ el, url });
+    el.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')); };
+    el.src = url;
+  });
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    if (window.heic2any) return resolve();
+    const s = document.createElement('script');
+    s.src = src; s.onload = resolve; s.onerror = () => reject(new Error('script'));
+    document.head.appendChild(s);
+  });
+}
+
+let loadToken = 0;
+async function load(file) {
+  const token = ++loadToken;                          // if two photos are picked quickly, only the last one wins
+  setStatus('Reading photo…');
+  let got;
+  try {
+    if (/svg/i.test(file.type) || /\.svg$/i.test(file.name)) throw new Error('not-image');   // vector, not a photo
+    try {
+      got = await decode(file);                       // JPEG/PNG/WebP/GIF/AVIF everywhere; HEIC in Safari (and some Chrome builds)
+    } catch (e) {
+      if (!(await isHeic(file))) throw new Error('not-image');
+      setStatus('Converting HEIC (first time loads a decoder, ~1 MB)…');
+      await loadScript(HEIC_LIB);
+      const jpeg = await window.heic2any({ blob: file, toType: 'image/jpeg', quality: 0.95 });
+      got = await decode(Array.isArray(jpeg) ? jpeg[0] : jpeg);
+    }
+    if (!got.el.naturalWidth || !got.el.naturalHeight) throw new Error('not-image');
+  } catch (e) {
+    if (got) URL.revokeObjectURL(got.url);
+    if (token !== loadToken) return;
+    setStatus(e.message === 'not-image'
+      ? "That file doesn't look like a photo this browser can open. Try a JPEG, PNG, WebP or HEIC."
+      : "Couldn't open that photo. If it's HEIC, check your connection (the decoder loads on demand) or export it as JPEG.", 'err');
+    return;
+  }
+  if (token !== loadToken) { URL.revokeObjectURL(got.url); return; }
+  if (srcUrl) URL.revokeObjectURL(srcUrl);
+  img = got.el; srcUrl = got.url;
+  srcName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+  const W = img.naturalWidth, H = img.naturalHeight;
+  // Auto-crop: the largest 4:6 frame that fits, centred across, slightly high (faces usually sit in the upper half).
+  if (W / H > RATIO) { const w = H * RATIO; crop = { x: (W - w) / 2, y: 0, w, h: H }; }
+  else { const h = W / RATIO; crop = { x: 0, y: (H - h) * 0.4, w: W, h }; }
+  $('i-info').textContent = `${W}×${H}, ${fmt(file.size)}`;
+  drop.style.display = 'none';
+  work.classList.add('show');
+  drawView();
+  render();
+}
+
+// ---------- crop view ----------
+let scale = 1;
+function drawView() {
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const maxW = Math.min(1200, view.parentElement.clientWidth * devicePixelRatio);
+  scale = Math.min(1, maxW / W, (900 * devicePixelRatio) / H);
+  view.width = Math.round(W * scale); view.height = Math.round(H * scale);
+  const c = view.getContext('2d');
+  c.drawImage(img, 0, 0, view.width, view.height);
+  const x = crop.x * scale, y = crop.y * scale, w = crop.w * scale, h = crop.h * scale;
+  c.fillStyle = 'rgba(15,17,22,.55)';
+  c.beginPath(); c.rect(0, 0, view.width, view.height); c.rect(x, y, w, h); c.fill('evenodd');
+  c.strokeStyle = '#fff'; c.lineWidth = Math.max(2, 2 * devicePixelRatio); c.strokeRect(x, y, w, h);
+  c.strokeStyle = 'rgba(255,255,255,.35)'; c.lineWidth = 1;   // rule-of-thirds guides
+  for (let i = 1; i < 3; i++) {
+    c.beginPath(); c.moveTo(x + w * i / 3, y); c.lineTo(x + w * i / 3, y + h); c.stroke();
+    c.beginPath(); c.moveTo(x, y + h * i / 3); c.lineTo(x + w, y + h * i / 3); c.stroke();
+  }
+}
+
+function moveCrop(dx, dy) {
+  crop.x = Math.min(Math.max(0, crop.x + dx), img.naturalWidth - crop.w);
+  crop.y = Math.min(Math.max(0, crop.y + dy), img.naturalHeight - crop.h);
+  drawView();
+}
+
+let drag = null;
+view.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; view.setPointerCapture(e.pointerId); });
+view.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const k = view.width / view.getBoundingClientRect().width / scale;   // css px -> source px
+  moveCrop((e.clientX - drag.x) * k, (e.clientY - drag.y) * k);
+  drag = { x: e.clientX, y: e.clientY };
+});
+view.addEventListener('pointerup', () => { if (drag) { drag = null; render(); } });
+view.addEventListener('keydown', (e) => {
+  const step = (e.shiftKey ? 0.1 : 0.02) * Math.max(img.naturalWidth, img.naturalHeight);
+  const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+  if (!d) return;
+  e.preventDefault(); moveCrop(...d); clearTimeout(view._t); view._t = setTimeout(render, 250);
+});
+addEventListener('resize', () => img && work.classList.contains('show') && drawView());
+
+// ---------- crop + compress ----------
+const toBlob = (canvas, q) => new Promise((r) => canvas.toBlob(r, 'image/jpeg', q));
+
+async function render() {
+  const token = ++renderToken;
+  dl.setAttribute('aria-disabled', 'true');
+  setStatus('Compressing…');
+  let h = Math.min(OUT_H, Math.round(crop.h));       // never upscale a small photo
+  let best = null;
+  while (!best) {
+    const w = Math.round(h * RATIO);
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const c = canvas.getContext('2d');
+    c.fillStyle = '#fff'; c.fillRect(0, 0, w, h);    // transparent PNGs get white, not black
+    c.imageSmoothingQuality = 'high';
+    c.drawImage(img, crop.x, crop.y, crop.w, crop.h, 0, 0, w, h);
+    // Highest JPEG quality that fits under 2 MB: try 0.92, else binary search down to 0.5.
+    let blob = await toBlob(canvas, 0.92), q = 0.92;
+    if (!blob) { if (token === renderToken) setStatus("Couldn't encode the image in this browser.", 'err'); return; }
+    if (blob.size <= MAX_BYTES) best = { blob, q, w, h };
+    else {
+      let lo = 0.5, hi = 0.92;
+      for (let i = 0; i < 6; i++) {
+        const mid = (lo + hi) / 2, b = await toBlob(canvas, mid);
+        if (b && b.size <= MAX_BYTES) { best = { blob: b, q: mid, w, h }; lo = mid; } else hi = mid;
+      }
+      if (!best) h = Math.max(1, Math.round(h * 0.8));             // still too big at q 0.5: shrink and retry
+    }
+  }
+  if (token !== renderToken) return;                  // a newer crop superseded this one
+  if (outUrl) URL.revokeObjectURL(outUrl);
+  outUrl = URL.createObjectURL(best.blob);
+  $('out').src = outUrl;
+  $('o-size').textContent = fmt(best.blob.size);
+  $('o-px').textContent = `${best.w}×${best.h}`;
+  $('o-q').textContent = Math.round(best.q * 100) + '%';
+  dl.href = outUrl;
+  dl.download = `${srcName}-4x6.jpg`;
+  dl.setAttribute('aria-disabled', 'false');
+  setStatus(`Ready: ${fmt(best.blob.size)}, under the ${fmt(MAX_BYTES)} limit.`, 'ok');
+}
+</script>
+</body>
+</html>
