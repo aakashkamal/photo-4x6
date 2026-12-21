@@ -1,6 +1,6 @@
 # 4×6 photo: crop, compress, download
 
-**Live:** https://aakashhhhhhhhh.github.io/photo-4x6/
+**Live:** https://aakashkamal.github.io/photo-4x6/
 
 Upload any photo. It is cropped to a 4:6 portrait, compressed under 2 MB and downloaded as a JPEG. Everything runs in the browser, so the photo is never uploaded.
 
